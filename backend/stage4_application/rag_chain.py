@@ -1,4 +1,9 @@
-"""Stage 4: RAG Chain - orchestrates all stages end-to-end"""
+"""Stage 4: RAG Chain — retrieval → rerank → U-shape context → generate with citations.
+
+Includes:
+- Skill 3.1: Query transformation using chat history
+- Skill 4.1: Citation-aware prompting
+"""
 
 import logging
 from typing import Any, Dict, Iterator, List, Optional
@@ -44,31 +49,35 @@ class RAGChain:
         self.parser = StrOutputParser()
 
     def _retrieve_and_rerank(self, query: str) -> List[Dict[str, Any]]:
-        if isinstance(self.retriever, MultiQueryRetriever):
-            docs = self.retriever.retrieve(query, top_k=self.top_k)
-        elif isinstance(self.retriever, HyDERetriever):
-            docs = self.retriever.retrieve(query, top_k=self.top_k)
-        else:
-            docs = self.retriever.retrieve(query, top_k=self.top_k)
-
+        docs = self.retriever.retrieve(query, top_k=self.top_k)
         if self.reranker and docs:
             docs = self.reranker.rerank(query, docs, top_k=self.top_k)
-
         return docs
 
-    def run(self, query: str) -> Dict[str, Any]:
-        """Full RAG pipeline, returns complete response."""
-        docs = self._retrieve_and_rerank(query)
+    def run(
+        self,
+        query: str,
+        chat_history: Optional[List[dict]] = None,
+    ) -> Dict[str, Any]:
+        """Full RAG pipeline. chat_history enables query transformation (Skill 3.1)."""
+
+        # Skill 3.1: Transform vague query using conversation history
+        effective_query = query
+        if chat_history:
+            effective_query = self.llm.transform_query(query, chat_history)
+
+        docs = self._retrieve_and_rerank(effective_query)
 
         if not docs:
             return {
                 "answer": "Không tìm thấy thông tin liên quan trong tài liệu.",
                 "sources": [],
                 "retrieved_count": 0,
+                "effective_query": effective_query,
             }
 
         context, ordered_docs = self.context_preparer.prepare(docs)
-        prompt = self.llm.build_rag_prompt(query, context)
+        prompt = self.llm.build_rag_prompt(effective_query, context)
         raw = self.llm.generate(prompt)
         answer = self.parser.parse(raw)
 
@@ -77,6 +86,7 @@ class RAGChain:
                 "file": d.get("metadata", {}).get("file_name", "Unknown"),
                 "course": d.get("metadata", {}).get("course_name", "Unknown"),
                 "slide": d.get("metadata", {}).get("slide_number", "?"),
+                "slide_title": d.get("metadata", {}).get("slide_title", ""),
                 "score": round(d.get("rerank_score", d.get("score", 0)), 3),
                 "preview": d["text"][:200] + "..." if len(d["text"]) > 200 else d["text"],
             }
@@ -87,16 +97,24 @@ class RAGChain:
             "answer": answer,
             "sources": sources,
             "retrieved_count": len(docs),
+            "effective_query": effective_query,
         }
 
-    def stream(self, query: str) -> Iterator[str]:
-        """RAG pipeline with streaming LLM tokens."""
-        docs = self._retrieve_and_rerank(query)
+    def stream(
+        self,
+        query: str,
+        chat_history: Optional[List[dict]] = None,
+    ) -> Iterator[str]:
+        """Streaming RAG pipeline."""
+        effective_query = query
+        if chat_history:
+            effective_query = self.llm.transform_query(query, chat_history)
 
+        docs = self._retrieve_and_rerank(effective_query)
         if not docs:
             yield "Không tìm thấy thông tin liên quan trong tài liệu."
             return
 
         context, _ = self.context_preparer.prepare(docs)
-        prompt = self.llm.build_rag_prompt(query, context)
+        prompt = self.llm.build_rag_prompt(effective_query, context)
         yield from self.llm.stream(prompt)

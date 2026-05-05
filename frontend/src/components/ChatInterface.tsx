@@ -46,6 +46,7 @@ export default function ChatInterface() {
       updateMessage(assistantId, {
         content: resp.answer,
         sources: resp.sources,
+        effectiveQuery: resp.effective_query ?? undefined,
         streaming: false,
       });
     } catch (e: unknown) {

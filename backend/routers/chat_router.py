@@ -28,6 +28,7 @@ class ChatResponse(BaseModel):
     session_id: str
     message_id: str
     query: str
+    effective_query: Optional[str] = None  # Skill 3.1: rewritten query (if different)
     answer: str
     sources: Optional[List[dict]] = None
     retrieved_count: int = 0
@@ -49,7 +50,9 @@ async def chat_message(request: ChatRequest) -> ChatResponse:
     message_id = str(uuid.uuid4())
 
     rag = get_rag_chain()
-    result = rag.run(request.query)
+    # Skill 3.1: pass recent chat history for query transformation
+    history = sessions[session_id]["messages"][-6:]
+    result = rag.run(request.query, chat_history=history)
 
     msg_user = {"role": "user", "content": request.query, "timestamp": datetime.utcnow().isoformat()}
     msg_assistant = {
@@ -60,10 +63,12 @@ async def chat_message(request: ChatRequest) -> ChatResponse:
     }
     sessions[session_id]["messages"].extend([msg_user, msg_assistant])
 
+    eq = result.get("effective_query", request.query)
     return ChatResponse(
         session_id=session_id,
         message_id=message_id,
         query=request.query,
+        effective_query=eq if eq != request.query else None,
         answer=result["answer"],
         sources=result.get("sources", []),
         retrieved_count=result.get("retrieved_count", 0),
@@ -88,10 +93,13 @@ async def websocket_endpoint(websocket: WebSocket, session_id: str):
                 continue
 
             rag = get_rag_chain()
+            history = sessions[session_id]["messages"][-6:]
 
-            # Retrieve + rerank first (non-streaming), then stream generation
+            # Skill 3.1: transform query before retrieval
+            effective_query = rag.llm.transform_query(query, history)
+
             try:
-                docs = rag._retrieve_and_rerank(query)
+                docs = rag._retrieve_and_rerank(effective_query)
                 if not docs:
                     await websocket.send_json({
                         "type": "done",
